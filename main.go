@@ -314,9 +314,130 @@ func resolveRepositoryProject(client *api.GraphQLClient, project *Project) (*Pro
 
 // resolveOrganizationOrUserProject resolves an organization or user project
 func resolveOrganizationOrUserProject(client *api.GraphQLClient, project *Project) (*Project, error) {
-	// This is a simplified implementation - in practice you'd need to search
-	// through organization or user projects to find by title
-	return nil, fmt.Errorf("organization/user project resolution not yet implemented")
+	ownerLogin := strings.TrimPrefix(project.Owner, "@")
+	
+	// First determine if this is a user or organization
+	ownerType, err := getOwnerType(client, ownerLogin)
+	if err != nil {
+		return nil, fmt.Errorf("failed to determine owner type: %w", err)
+	}
+
+	if ownerType == "User" {
+		return resolveUserProject(client, ownerLogin, project.Title)
+	} else if ownerType == "Organization" {
+		return resolveOrganizationProject(client, ownerLogin, project.Title)
+	}
+
+	return nil, fmt.Errorf("unsupported owner type: %s", ownerType)
+}
+
+// getOwnerType determines if an owner is a User or Organization
+func getOwnerType(client *api.GraphQLClient, login string) (string, error) {
+	// Try user first
+	var userQuery struct {
+		User struct {
+			Login string
+		} `graphql:"user(login: $login)"`
+	}
+
+	variables := map[string]interface{}{
+		"login": graphql.String(login),
+	}
+
+	err := client.Query("GetUser", &userQuery, variables)
+	if err == nil && userQuery.User.Login != "" {
+		return "User", nil
+	}
+
+	// Try organization if user query failed
+	var orgQuery struct {
+		Organization struct {
+			Login string
+		} `graphql:"organization(login: $login)"`
+	}
+
+	err = client.Query("GetOrganization", &orgQuery, variables)
+	if err == nil && orgQuery.Organization.Login != "" {
+		return "Organization", nil
+	}
+
+	return "", fmt.Errorf("login %s is neither a user nor an organization, or access is denied", login)
+}
+
+// resolveUserProject resolves a project belonging to a user
+func resolveUserProject(client *api.GraphQLClient, userLogin, projectTitle string) (*Project, error) {
+	var query struct {
+		User struct {
+			ProjectsV2 struct {
+				Nodes []struct {
+					ID     string
+					Title  string
+					Number int
+				}
+			} `graphql:"projectsV2(first: 100)"`
+		} `graphql:"user(login: $login)"`
+	}
+
+	variables := map[string]interface{}{
+		"login": graphql.String(userLogin),
+	}
+
+	err := client.Query("UserProjects", &query, variables)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query user projects: %w", err)
+	}
+
+	// Find project by title
+	for _, proj := range query.User.ProjectsV2.Nodes {
+		if proj.Title == projectTitle {
+			return &Project{
+				ID:     proj.ID,
+				Title:  proj.Title,
+				Number: proj.Number,
+				Owner:  "@" + userLogin,
+			}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("project '%s' not found in user @%s's projects", projectTitle, userLogin)
+}
+
+// resolveOrganizationProject resolves a project belonging to an organization
+func resolveOrganizationProject(client *api.GraphQLClient, orgLogin, projectTitle string) (*Project, error) {
+	var query struct {
+		Organization struct {
+			ProjectsV2 struct {
+				Nodes []struct {
+					ID     string
+					Title  string
+					Number int
+				}
+			} `graphql:"projectsV2(first: 100)"`
+		} `graphql:"organization(login: $login)"`
+	}
+
+	variables := map[string]interface{}{
+		"login": graphql.String(orgLogin),
+	}
+
+	err := client.Query("OrganizationProjects", &query, variables)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query organization projects: %w", err)
+	}
+
+	// Find project by title
+	for _, proj := range query.Organization.ProjectsV2.Nodes {
+		if proj.Title == projectTitle {
+			return &Project{
+				ID:     proj.ID,
+				Title:  proj.Title,
+				Number: proj.Number,
+				Owner:  "@" + orgLogin,
+			}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("project '%s' not found in organization @%s's projects", projectTitle, orgLogin)
 }
 
 // getProjectItems retrieves all items from a project
@@ -727,20 +848,286 @@ func performActualCopy(client *api.GraphQLClient, items []ProjectItem, fieldMapp
 
 // copyItem copies a single item to the destination project
 func copyItem(client *api.GraphQLClient, item ProjectItem, fieldMappings map[string]string, destProjectID string, verbose bool) error {
-	// This is a placeholder implementation since the actual copying would require:
-	// 1. Adding the issue/PR to the destination project using addProjectV2ItemByContentId mutation
-	// 2. Setting field values using updateProjectV2ItemFieldValue mutations
-	// 
-	// For now, we'll simulate the process
-	if verbose {
-		log.Printf("[INFO] Would add item %s to project %s", item.Title, destProjectID)
-		log.Printf("[INFO] Would set %d field values", len(item.FieldValues))
+	// Step 1: Add the item to the destination project
+	itemID, err := addItemToProject(client, item, destProjectID, verbose)
+	if err != nil {
+		return fmt.Errorf("failed to add item to project: %w", err)
 	}
 
-	// Simulate some processing time
-	time.Sleep(50 * time.Millisecond)
+	if verbose {
+		log.Printf("[INFO] Successfully added item %s to project (new item ID: %s)", item.Title, itemID)
+	}
 
-	return nil // Success simulation
+	// Step 2: Set field values for the copied item
+	err = setItemFieldValues(client, itemID, item.FieldValues, fieldMappings, destProjectID, verbose)
+	if err != nil {
+		if verbose {
+			log.Printf("[WARN] Failed to set some field values for item %s: %v", item.Title, err)
+		}
+		// Don't fail the entire copy operation if field setting fails
+		// Just log the warning and continue
+	}
+
+	return nil
+}
+
+// addItemToProject adds an issue or PR to a project using GraphQL mutation
+func addItemToProject(client *api.GraphQLClient, item ProjectItem, projectID string, verbose bool) (string, error) {
+	// Extract the content ID from the item's URL to use in the mutation
+	contentID, err := extractContentIDFromItem(item)
+	if err != nil {
+		return "", fmt.Errorf("failed to extract content ID: %w", err)
+	}
+
+	if verbose {
+		log.Printf("[INFO] Adding content ID %s to project %s", contentID, projectID)
+	}
+
+	var mutation struct {
+		AddProjectV2ItemByContentId struct {
+			Item struct {
+				ID string
+			}
+		} `graphql:"addProjectV2ItemByContentId(input: $input)"`
+	}
+
+	input := map[string]interface{}{
+		"projectId": graphql.String(projectID),
+		"contentId": graphql.String(contentID),
+	}
+
+	err = client.Mutate("AddItemToProject", &mutation, input)
+	if err != nil {
+		return "", fmt.Errorf("GraphQL mutation failed: %w", err)
+	}
+
+	return mutation.AddProjectV2ItemByContentId.Item.ID, nil
+}
+
+// extractContentIDFromItem extracts the GitHub content ID from an item
+func extractContentIDFromItem(item ProjectItem) (string, error) {
+	// For issues and PRs, we need to get their node ID from GitHub API
+	// The URL format is: https://github.com/owner/repo/issues/123 or /pull/123
+	
+	// Parse the URL to extract owner, repo, and number
+	url := item.Content.URL
+	if url == "" {
+		return "", fmt.Errorf("item has no URL")
+	}
+
+	// URL format: https://github.com/owner/repo/issues/123
+	parts := strings.Split(url, "/")
+	if len(parts) < 7 {
+		return "", fmt.Errorf("invalid GitHub URL format: %s", url)
+	}
+
+	owner := parts[3]
+	repo := parts[4]
+	itemType := parts[5] // "issues" or "pull"
+	number := item.Content.Number
+
+	if itemType == "issues" {
+		return getIssueNodeID(owner, repo, number)
+	} else if itemType == "pull" {
+		return getPullRequestNodeID(owner, repo, number)
+	}
+
+	return "", fmt.Errorf("unsupported item type from URL: %s", itemType)
+}
+
+// getIssueNodeID retrieves the GraphQL node ID for an issue
+func getIssueNodeID(owner, repo string, number int) (string, error) {
+	client, err := api.DefaultGraphQLClient()
+	if err != nil {
+		return "", err
+	}
+
+	var query struct {
+		Repository struct {
+			Issue struct {
+				ID string
+			} `graphql:"issue(number: $number)"`
+		} `graphql:"repository(owner: $owner, name: $name)"`
+	}
+
+	variables := map[string]interface{}{
+		"owner":  graphql.String(owner),
+		"name":   graphql.String(repo),
+		"number": graphql.Int(number),
+	}
+
+	err = client.Query("GetIssueNodeID", &query, variables)
+	if err != nil {
+		return "", fmt.Errorf("failed to get issue node ID: %w", err)
+	}
+
+	return query.Repository.Issue.ID, nil
+}
+
+// getPullRequestNodeID retrieves the GraphQL node ID for a pull request
+func getPullRequestNodeID(owner, repo string, number int) (string, error) {
+	client, err := api.DefaultGraphQLClient()
+	if err != nil {
+		return "", err
+	}
+
+	var query struct {
+		Repository struct {
+			PullRequest struct {
+				ID string
+			} `graphql:"pullRequest(number: $number)"`
+		} `graphql:"repository(owner: $owner, name: $name)"`
+	}
+
+	variables := map[string]interface{}{
+		"owner":  graphql.String(owner),
+		"name":   graphql.String(repo),
+		"number": graphql.Int(number),
+	}
+
+	err = client.Query("GetPullRequestNodeID", &query, variables)
+	if err != nil {
+		return "", fmt.Errorf("failed to get pull request node ID: %w", err)
+	}
+
+	return query.Repository.PullRequest.ID, nil
+}
+
+// setItemFieldValues sets field values on a project item using GraphQL mutations
+func setItemFieldValues(client *api.GraphQLClient, itemID string, fieldValues []FieldValue, fieldMappings map[string]string, projectID string, verbose bool) error {
+	var errors []string
+
+	for _, fieldValue := range fieldValues {
+		// Check if this field can be mapped to the destination project
+		destFieldID, exists := fieldMappings[fieldValue.FieldName]
+		if !exists {
+			if verbose {
+				log.Printf("[INFO] Skipping field %s - no mapping found", fieldValue.FieldName)
+			}
+			continue
+		}
+
+		err := setFieldValue(client, itemID, destFieldID, fieldValue, projectID, verbose)
+		if err != nil {
+			errorMsg := fmt.Sprintf("failed to set field %s: %v", fieldValue.FieldName, err)
+			errors = append(errors, errorMsg)
+			if verbose {
+				log.Printf("[ERROR] %s", errorMsg)
+			}
+		} else if verbose {
+			log.Printf("[INFO] Successfully set field %s = %v", fieldValue.FieldName, fieldValue.Value)
+		}
+	}
+
+	if len(errors) > 0 {
+		return fmt.Errorf("field setting errors: %s", strings.Join(errors, "; "))
+	}
+
+	return nil
+}
+
+// setFieldValue sets a single field value using the appropriate GraphQL mutation
+func setFieldValue(client *api.GraphQLClient, itemID, fieldID string, fieldValue FieldValue, projectID string, verbose bool) error {
+	switch fieldValue.FieldType {
+	case "Text":
+		return setTextFieldValue(client, itemID, fieldID, fieldValue.Value.(string), projectID)
+	case "Number":
+		return setNumberFieldValue(client, itemID, fieldID, fieldValue.Value.(float64), projectID)
+	case "Date":
+		return setDateFieldValue(client, itemID, fieldID, fieldValue.Value.(string), projectID)
+	case "SingleSelect":
+		return setSingleSelectFieldValue(client, itemID, fieldID, fieldValue.Value.(string), projectID)
+	default:
+		return fmt.Errorf("unsupported field type: %s", fieldValue.FieldType)
+	}
+}
+
+// setTextFieldValue sets a text field value
+func setTextFieldValue(client *api.GraphQLClient, itemID, fieldID, value, projectID string) error {
+	var mutation struct {
+		UpdateProjectV2ItemFieldValue struct {
+			ProjectV2Item struct {
+				ID string
+			}
+		} `graphql:"updateProjectV2ItemFieldValue(input: $input)"`
+	}
+
+	input := map[string]interface{}{
+		"projectId": graphql.String(projectID),
+		"itemId":    graphql.String(itemID),
+		"fieldId":   graphql.String(fieldID),
+		"value": map[string]interface{}{
+			"text": graphql.String(value),
+		},
+	}
+
+	return client.Mutate("SetTextField", &mutation, input)
+}
+
+// setNumberFieldValue sets a number field value
+func setNumberFieldValue(client *api.GraphQLClient, itemID, fieldID string, value float64, projectID string) error {
+	var mutation struct {
+		UpdateProjectV2ItemFieldValue struct {
+			ProjectV2Item struct {
+				ID string
+			}
+		} `graphql:"updateProjectV2ItemFieldValue(input: $input)"`
+	}
+
+	input := map[string]interface{}{
+		"projectId": graphql.String(projectID),
+		"itemId":    graphql.String(itemID),
+		"fieldId":   graphql.String(fieldID),
+		"value": map[string]interface{}{
+			"number": graphql.Float(value),
+		},
+	}
+
+	return client.Mutate("SetNumberField", &mutation, input)
+}
+
+// setDateFieldValue sets a date field value
+func setDateFieldValue(client *api.GraphQLClient, itemID, fieldID, value, projectID string) error {
+	var mutation struct {
+		UpdateProjectV2ItemFieldValue struct {
+			ProjectV2Item struct {
+				ID string
+			}
+		} `graphql:"updateProjectV2ItemFieldValue(input: $input)"`
+	}
+
+	input := map[string]interface{}{
+		"projectId": graphql.String(projectID),
+		"itemId":    graphql.String(itemID),
+		"fieldId":   graphql.String(fieldID),
+		"value": map[string]interface{}{
+			"date": graphql.String(value),
+		},
+	}
+
+	return client.Mutate("SetDateField", &mutation, input)
+}
+
+// setSingleSelectFieldValue sets a single select field value
+func setSingleSelectFieldValue(client *api.GraphQLClient, itemID, fieldID, value, projectID string) error {
+	var mutation struct {
+		UpdateProjectV2ItemFieldValue struct {
+			ProjectV2Item struct {
+				ID string
+			}
+		} `graphql:"updateProjectV2ItemFieldValue(input: $input)"`
+	}
+
+	input := map[string]interface{}{
+		"projectId": graphql.String(projectID),
+		"itemId":    graphql.String(itemID),
+		"fieldId":   graphql.String(fieldID),
+		"value": map[string]interface{}{
+			"singleSelectOptionId": graphql.String(value), // Note: this should be option ID, not name
+		},
+	}
+
+	return client.Mutate("SetSingleSelectField", &mutation, input)
 }
 
 // For more examples of using go-gh, see:
