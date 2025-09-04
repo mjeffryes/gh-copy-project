@@ -4,8 +4,10 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseProjectIdentifier(t *testing.T) {
@@ -626,4 +628,143 @@ func TestResolveOrganizationOrUserProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRetryableError(t *testing.T) {
+	testCases := []struct {
+		name     string
+		err      error
+		expected bool
+	}{
+		{
+			name:     "Nil error",
+			err:      nil,
+			expected: false,
+		},
+		{
+			name:     "Rate limit error",
+			err:      fmt.Errorf("API rate limit exceeded"),
+			expected: true,
+		},
+		{
+			name:     "Internal server error",
+			err:      fmt.Errorf("Internal Server Error"),
+			expected: true,
+		},
+		{
+			name:     "Timeout error",
+			err:      fmt.Errorf("Request timeout"),
+			expected: true,
+		},
+		{
+			name:     "Non-retryable error",
+			err:      fmt.Errorf("Invalid input"),
+			expected: false,
+		},
+		{
+			name:     "Permission error",
+			err:      fmt.Errorf("Access denied"),
+			expected: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := retryableError(tc.err)
+			if result != tc.expected {
+				t.Errorf("retryableError(%v) = %v, want %v", tc.err, result, tc.expected)
+			}
+		})
+	}
+}
+
+func TestExponentialBackoff(t *testing.T) {
+	testCases := []struct {
+		attempt  int
+		expected time.Duration
+	}{
+		{0, time.Second},
+		{1, 2 * time.Second},
+		{2, 4 * time.Second},
+		{3, 8 * time.Second},
+		{10, 30 * time.Second}, // Should cap at maxRetryDelay
+	}
+
+	for _, tc := range testCases {
+		t.Run(fmt.Sprintf("attempt_%d", tc.attempt), func(t *testing.T) {
+			result := exponentialBackoff(tc.attempt)
+			if result != tc.expected {
+				t.Errorf("exponentialBackoff(%d) = %v, want %v", tc.attempt, result, tc.expected)
+			}
+		})
+	}
+}
+
+func TestRetryWithBackoff(t *testing.T) {
+	t.Run("Success on first attempt", func(t *testing.T) {
+		callCount := 0
+		operation := func() error {
+			callCount++
+			return nil
+		}
+
+		err := retryWithBackoff(operation, "test operation", false)
+		if err != nil {
+			t.Errorf("Expected no error, got %v", err)
+		}
+		if callCount != 1 {
+			t.Errorf("Expected 1 call, got %d", callCount)
+		}
+	})
+
+	t.Run("Success after retries", func(t *testing.T) {
+		callCount := 0
+		operation := func() error {
+			callCount++
+			if callCount < 3 {
+				return fmt.Errorf("API rate limit exceeded")
+			}
+			return nil
+		}
+
+		err := retryWithBackoff(operation, "test operation", false)
+		if err != nil {
+			t.Errorf("Expected no error, got %v", err)
+		}
+		if callCount != 3 {
+			t.Errorf("Expected 3 calls, got %d", callCount)
+		}
+	})
+
+	t.Run("Non-retryable error", func(t *testing.T) {
+		callCount := 0
+		operation := func() error {
+			callCount++
+			return fmt.Errorf("Invalid input")
+		}
+
+		err := retryWithBackoff(operation, "test operation", false)
+		if err == nil {
+			t.Errorf("Expected error, got nil")
+		}
+		if callCount != 1 {
+			t.Errorf("Expected 1 call, got %d", callCount)
+		}
+	})
+
+	t.Run("Max retries exceeded", func(t *testing.T) {
+		callCount := 0
+		operation := func() error {
+			callCount++
+			return fmt.Errorf("API rate limit exceeded")
+		}
+
+		err := retryWithBackoff(operation, "test operation", false)
+		if err == nil {
+			t.Errorf("Expected error, got nil")
+		}
+		if callCount != maxRetries+1 {
+			t.Errorf("Expected %d calls, got %d", maxRetries+1, callCount)
+		}
+	})
 }

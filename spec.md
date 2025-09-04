@@ -20,18 +20,16 @@ The `gh-copy_gh_project` extension enables users to copy project items from one 
 - [x] Detailed logging and progress reporting
 
 
-### Partially Implemented
+### Completed
 - [x] Repository project resolution
-- [ ] Organization/user project resolution
-- [ ] Item copying (simulation only - not actual GraphQL mutations)
+- [x] Organization/user project resolution  
+- [x] Actual item copying via GraphQL mutations
+- [x] Field value setting on destination items
 - [x] Field value extraction (text, number, date, single-select)
 
 ### Not Yet Implemented
-- [ ] Actual item copying via GraphQL mutations
-- [ ] Field value setting on destination items
 - [ ] Advanced field types (user, repository, iteration, labels, milestones)
 - [ ] Error recovery and retry mechanisms
-- [ ] Additional project identifier formats (@org, @user)
 
 ## Command-Line Interface
 
@@ -50,13 +48,13 @@ gh copy_gh_project --source "owner/repo/project-name" --dest "owner/repo/new-pro
 ### Optional Parameters
 - [x] `--dry-run`: Preview what would be copied without making changes
 - [x] `--verbose, -v`: Enable verbose logging
-- [ ] `--quiet, -q`: Suppress non-error output
+- [x] `--quiet, -q`: Suppress non-error output
 
 ### Project Identifier Formats
 - [x] **Named format**: `owner/repo/project-name` (e.g., `octocat/Hello-World/Sprint Planning`)
 - [x] **Numbered format**: `owner/repo#123` (e.g., `octocat/Hello-World#123`)
-- [ ] **Organization projects**: `@org/project-name` (e.g., `@github/Q4 Planning`)
-- [ ] **User projects**: `@username/project-name` (e.g., `@octocat/Personal Tasks`)
+- [x] **Organization projects**: `@org/project-name` (e.g., `@github/Q4 Planning`)
+- [x] **User projects**: `@username/project-name` (e.g., `@octocat/Personal Tasks`)
 
 ## Field Mapping and Preservation Logic
 
@@ -88,14 +86,14 @@ gh copy_gh_project --source "owner/repo/project-name" --dest "owner/repo/new-pro
 - [x] **Project Discovery**: Query projects by name or number
 - [x] **Item Retrieval**: Fetch project items with field values
 - [x] **Field Schema**: Retrieve field definitions and options
-- [ ] **Item Creation**: Add items to destination project
-- [ ] **Field Updates**: Set field values on copied items
+- [x] **Item Creation**: Add items to destination project
+- [x] **Field Updates**: Set field values on copied items
 
 ### Required Permissions
 - [x] `project:read` - Read source project data
-- [ ] `project:write` - Write to destination project
+- [x] `project:write` - Write to destination project
 - [x] `repo:read` - Access repository metadata (for repo-scoped projects)
-- [ ] `org:read` - Access organization projects (if applicable)
+- [x] `org:read` - Access organization projects (if applicable)
 
 ## Error Handling and Edge Cases
 

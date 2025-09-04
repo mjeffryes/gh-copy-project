@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -274,6 +275,84 @@ func (c *Config) Println(message string) {
 	}
 }
 
+// Retry configuration and utilities
+const (
+	maxRetries      = 3
+	baseRetryDelay  = time.Second
+	maxRetryDelay   = 30 * time.Second
+)
+
+// retryableError checks if an error is worth retrying
+func retryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	
+	errStr := strings.ToLower(err.Error())
+	
+	// Rate limiting errors
+	if strings.Contains(errStr, "rate limit") || 
+	   strings.Contains(errStr, "rate exceeded") ||
+	   strings.Contains(errStr, "secondary rate limit") {
+		return true
+	}
+	
+	// Temporary server errors
+	if strings.Contains(errStr, "internal server error") ||
+	   strings.Contains(errStr, "bad gateway") ||
+	   strings.Contains(errStr, "service unavailable") ||
+	   strings.Contains(errStr, "gateway timeout") ||
+	   strings.Contains(errStr, "timeout") {
+		return true
+	}
+	
+	return false
+}
+
+// exponentialBackoff calculates the delay for retry attempt
+func exponentialBackoff(attempt int) time.Duration {
+	delay := time.Duration(float64(baseRetryDelay) * math.Pow(2, float64(attempt)))
+	if delay > maxRetryDelay {
+		delay = maxRetryDelay
+	}
+	return delay
+}
+
+// retryWithBackoff executes a function with exponential backoff retry logic
+func retryWithBackoff(operation func() error, operationName string, verbose bool) error {
+	var lastErr error
+	
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		err := operation()
+		if err == nil {
+			return nil
+		}
+		
+		lastErr = err
+		
+		if !retryableError(err) {
+			if verbose {
+				log.Printf("[ERROR] %s failed with non-retryable error: %v", operationName, err)
+			}
+			return err
+		}
+		
+		if attempt < maxRetries {
+			delay := exponentialBackoff(attempt)
+			if verbose {
+				log.Printf("[WARN] %s failed (attempt %d/%d): %v. Retrying in %v...", 
+					operationName, attempt+1, maxRetries+1, err, delay)
+			}
+			time.Sleep(delay)
+		}
+	}
+	
+	if verbose {
+		log.Printf("[ERROR] %s failed after %d attempts", operationName, maxRetries+1)
+	}
+	return fmt.Errorf("operation failed after %d retries: %w", maxRetries+1, lastErr)
+}
+
 // parseProjectIdentifier parses various project identifier formats
 func parseProjectIdentifier(identifier string) (*Project, error) {
 	project := &Project{}
@@ -326,7 +405,10 @@ func resolveRepositoryProject(client *api.GraphQLClient, project *Project) (*Pro
 		"number": graphql.Int(project.Number),
 	}
 
-	err := client.Query("RepositoryProject", &query, variables)
+	err := retryWithBackoff(func() error {
+		return client.Query("RepositoryProject", &query, variables)
+	}, fmt.Sprintf("resolve repository project %s/%s#%d", project.Owner, project.Repo, project.Number), false)
+	
 	if err != nil {
 		return nil, err
 	}
@@ -922,7 +1004,10 @@ func addItemToProject(client *api.GraphQLClient, item ProjectItem, projectID str
 		"contentId": graphql.String(contentID),
 	}
 
-	err = client.Mutate("AddItemToProject", &mutation, input)
+	err = retryWithBackoff(func() error {
+		return client.Mutate("AddItemToProject", &mutation, input)
+	}, fmt.Sprintf("add item %s to project", item.Title), verbose)
+	
 	if err != nil {
 		return "", fmt.Errorf("GraphQL mutation failed: %w", err)
 	}
@@ -1087,7 +1172,9 @@ func setTextFieldValue(client *api.GraphQLClient, itemID, fieldID, value, projec
 		},
 	}
 
-	return client.Mutate("SetTextField", &mutation, input)
+	return retryWithBackoff(func() error {
+		return client.Mutate("SetTextField", &mutation, input)
+	}, fmt.Sprintf("set text field %s", fieldID), false)
 }
 
 // setNumberFieldValue sets a number field value
@@ -1109,7 +1196,9 @@ func setNumberFieldValue(client *api.GraphQLClient, itemID, fieldID string, valu
 		},
 	}
 
-	return client.Mutate("SetNumberField", &mutation, input)
+	return retryWithBackoff(func() error {
+		return client.Mutate("SetNumberField", &mutation, input)
+	}, fmt.Sprintf("set number field %s", fieldID), false)
 }
 
 // setDateFieldValue sets a date field value
@@ -1131,7 +1220,9 @@ func setDateFieldValue(client *api.GraphQLClient, itemID, fieldID, value, projec
 		},
 	}
 
-	return client.Mutate("SetDateField", &mutation, input)
+	return retryWithBackoff(func() error {
+		return client.Mutate("SetDateField", &mutation, input)
+	}, fmt.Sprintf("set date field %s", fieldID), false)
 }
 
 // setSingleSelectFieldValue sets a single select field value
@@ -1153,7 +1244,9 @@ func setSingleSelectFieldValue(client *api.GraphQLClient, itemID, fieldID, value
 		},
 	}
 
-	return client.Mutate("SetSingleSelectField", &mutation, input)
+	return retryWithBackoff(func() error {
+		return client.Mutate("SetSingleSelectField", &mutation, input)
+	}, fmt.Sprintf("set single-select field %s", fieldID), false)
 }
 
 // For more examples of using go-gh, see:
