@@ -1,0 +1,424 @@
+// Additional tests for the copying functionality
+// Tests project parsing, field compatibility, and data structure conversion
+
+package main
+
+import (
+	"testing"
+)
+
+func TestParseProjectIdentifier(t *testing.T) {
+	testCases := []struct {
+		name               string
+		identifier         string
+		expectedOwner      string
+		expectedRepo       string
+		expectedTitle      string
+		expectedNumber     int
+		expectedError      bool
+	}{
+		{
+			name:          "Named format",
+			identifier:    "octocat/Hello-World/Sprint Planning",
+			expectedOwner: "octocat",
+			expectedRepo:  "Hello-World", 
+			expectedTitle: "Sprint Planning",
+		},
+		{
+			name:           "Numbered format",
+			identifier:     "octocat/Hello-World#123",
+			expectedOwner:  "octocat",
+			expectedRepo:   "Hello-World",
+			expectedNumber: 123,
+		},
+		{
+			name:          "Organization project",
+			identifier:    "@github/Q4 Planning",
+			expectedOwner: "@github",
+			expectedTitle: "Q4 Planning",
+		},
+		{
+			name:          "User project",
+			identifier:    "@octocat/Personal Tasks",
+			expectedOwner: "@octocat",
+			expectedTitle: "Personal Tasks",
+		},
+		{
+			name:          "Invalid format",
+			identifier:    "invalid-format",
+			expectedError: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			project, err := parseProjectIdentifier(tc.identifier)
+			
+			if tc.expectedError {
+				if err == nil {
+					t.Errorf("Expected error for identifier %s, but got none", tc.identifier)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Errorf("Unexpected error for identifier %s: %v", tc.identifier, err)
+				return
+			}
+
+			if project.Owner != tc.expectedOwner {
+				t.Errorf("Owner = %v, want %v", project.Owner, tc.expectedOwner)
+			}
+			if project.Repo != tc.expectedRepo {
+				t.Errorf("Repo = %v, want %v", project.Repo, tc.expectedRepo)
+			}
+			if project.Title != tc.expectedTitle {
+				t.Errorf("Title = %v, want %v", project.Title, tc.expectedTitle)
+			}
+			if project.Number != tc.expectedNumber {
+				t.Errorf("Number = %v, want %v", project.Number, tc.expectedNumber)
+			}
+		})
+	}
+}
+
+func TestIsCompatibleFieldType(t *testing.T) {
+	testCases := []struct {
+		name       string
+		sourceType string
+		destType   string
+		expected   bool
+	}{
+		{"Exact match", "Text", "Text", true},
+		{"Number to Text", "Number", "Text", true},
+		{"Date to Text", "Date", "Text", true},
+		{"SingleSelect exact", "SingleSelect", "SingleSelect", true},
+		{"Text to Number", "Text", "Number", false},
+		{"Number to Date", "Number", "Date", false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := isCompatibleFieldType(tc.sourceType, tc.destType)
+			if result != tc.expected {
+				t.Errorf("isCompatibleFieldType(%s, %s) = %v, want %v", 
+					tc.sourceType, tc.destType, result, tc.expected)
+			}
+		})
+	}
+}
+
+func TestAnalyzeFieldCompatibility(t *testing.T) {
+	sourceFields := []ProjectField{
+		{ID: "1", Name: "Status", DataType: "SingleSelect"},
+		{ID: "2", Name: "Priority", DataType: "Text"},
+		{ID: "3", Name: "DueDate", DataType: "Date"},
+		{ID: "4", Name: "UniqueSource", DataType: "Text"},
+	}
+
+	destFields := []ProjectField{
+		{ID: "a", Name: "Status", DataType: "SingleSelect"},
+		{ID: "b", Name: "Priority", DataType: "Text"},
+		{ID: "c", Name: "DueDate", DataType: "Text"}, // Different type but compatible
+		{ID: "d", Name: "UniqueDest", DataType: "Text"},
+	}
+
+	mappings := analyzeFieldCompatibility(sourceFields, destFields, false)
+
+	expectedMappings := map[string]string{
+		"Status":   "a",
+		"Priority": "b", 
+		"DueDate":  "c",
+	}
+
+	if len(mappings) != len(expectedMappings) {
+		t.Errorf("Expected %d mappings, got %d", len(expectedMappings), len(mappings))
+	}
+
+	for fieldName, expectedDestID := range expectedMappings {
+		if mappings[fieldName] != expectedDestID {
+			t.Errorf("Expected mapping %s -> %s, got %s -> %s", 
+				fieldName, expectedDestID, fieldName, mappings[fieldName])
+		}
+	}
+}
+
+func TestConvertNodeToProjectItem(t *testing.T) {
+	node := projectItemNode{
+		ID: "test-item-id",
+		Content: struct {
+			TypeName string `graphql:"__typename"`
+			Issue    struct {
+				Title   string
+				Number  int
+				URL     string
+				Assignees struct {
+					Nodes []struct {
+						Login string
+					}
+				} `graphql:"assignees(first: 10)"`
+			} `graphql:"... on Issue"`
+			PullRequest struct {
+				Title   string
+				Number  int
+				URL     string
+				Assignees struct {
+					Nodes []struct {
+						Login string
+					}
+				} `graphql:"assignees(first: 10)"`
+			} `graphql:"... on PullRequest"`
+		}{
+			TypeName: "Issue",
+		},
+	}
+
+	// Set up the Issue data
+	node.Content.Issue.Title = "Test Issue"
+	node.Content.Issue.Number = 123
+	node.Content.Issue.URL = "https://github.com/owner/repo/issues/123"
+	node.Content.Issue.Assignees.Nodes = []struct{ Login string }{
+		{Login: "user1"},
+		{Login: "user2"},
+	}
+
+	// Set up field values
+	node.FieldValues.Nodes = []fieldValueNode{
+		{
+			TypeName: "ProjectV2ItemFieldTextValue",
+			ProjectV2ItemFieldTextValue: struct {
+				Text  string
+				Field struct {
+					Name string
+				}
+			}{
+				Text: "High",
+				Field: struct {
+					Name string
+				}{
+					Name: "Priority",
+				},
+			},
+		},
+	}
+
+	item := convertNodeToProjectItem(node)
+
+	// Test basic properties
+	if item.ID != "test-item-id" {
+		t.Errorf("ID = %v, want test-item-id", item.ID)
+	}
+	if item.Title != "Test Issue" {
+		t.Errorf("Title = %v, want Test Issue", item.Title)
+	}
+	if item.Type != "Issue" {
+		t.Errorf("Type = %v, want Issue", item.Type)
+	}
+
+	// Test content
+	if item.Content.Title != "Test Issue" {
+		t.Errorf("Content.Title = %v, want Test Issue", item.Content.Title)
+	}
+	if item.Content.Number != 123 {
+		t.Errorf("Content.Number = %v, want 123", item.Content.Number)
+	}
+	if len(item.Content.Assignees) != 2 {
+		t.Errorf("Content.Assignees length = %v, want 2", len(item.Content.Assignees))
+	}
+
+	// Test field values
+	if len(item.FieldValues) != 1 {
+		t.Errorf("FieldValues length = %v, want 1", len(item.FieldValues))
+	}
+	if item.FieldValues[0].FieldName != "Priority" {
+		t.Errorf("FieldValues[0].FieldName = %v, want Priority", item.FieldValues[0].FieldName)
+	}
+	if item.FieldValues[0].Value != "High" {
+		t.Errorf("FieldValues[0].Value = %v, want High", item.FieldValues[0].Value)
+	}
+}
+
+func TestProjectStructures(t *testing.T) {
+	// Test Project struct
+	project := Project{
+		ID:     "test-id",
+		Title:  "Test Project", 
+		Number: 1,
+		Owner:  "testowner",
+		Repo:   "testrepo",
+	}
+
+	if project.ID != "test-id" {
+		t.Errorf("Project.ID = %v, want test-id", project.ID)
+	}
+
+	// Test ProjectItem struct
+	item := ProjectItem{
+		ID:    "item-id",
+		Title: "Test Item",
+		Type:  "Issue",
+		FieldValues: []FieldValue{
+			{
+				FieldName: "Status",
+				FieldType: "SingleSelect",
+				Value:     "In Progress",
+			},
+		},
+		Content: ItemContent{
+			Title:     "Test Issue",
+			Number:    42,
+			URL:       "https://github.com/test/test/issues/42",
+			ItemType:  "Issue",
+			Assignees: []string{"user1", "user2"},
+		},
+	}
+
+	if len(item.FieldValues) != 1 {
+		t.Errorf("ProjectItem.FieldValues length = %v, want 1", len(item.FieldValues))
+	}
+	if len(item.Content.Assignees) != 2 {
+		t.Errorf("ProjectItem.Content.Assignees length = %v, want 2", len(item.Content.Assignees))
+	}
+
+	// Test ProjectField struct
+	field := ProjectField{
+		ID:       "field-id",
+		Name:     "Priority",
+		DataType: "SingleSelect",
+		Options:  []string{"High", "Medium", "Low"},
+	}
+
+	if len(field.Options) != 3 {
+		t.Errorf("ProjectField.Options length = %v, want 3", len(field.Options))
+	}
+}
+
+func TestPerformDryRunOutput(t *testing.T) {
+	// Test dry run with no items
+	sourceProject := &Project{Title: "Source", ID: "src-id"}
+	destProject := &Project{Title: "Dest", ID: "dest-id"}
+	
+	err := performDryRun([]ProjectItem{}, map[string]string{}, sourceProject, destProject)
+	if err != nil {
+		t.Errorf("performDryRun with no items failed: %v", err)
+	}
+
+	// Test dry run with items and field mappings
+	items := []ProjectItem{
+		{
+			ID:    "item1",
+			Title: "Test Issue",
+			Type:  "Issue",
+			Content: ItemContent{
+				Title:     "Test Issue",
+				Number:    123,
+				ItemType:  "Issue",
+				Assignees: []string{"user1"},
+			},
+			FieldValues: []FieldValue{
+				{
+					FieldName: "Priority",
+					FieldType: "Text",
+					Value:     "High",
+				},
+			},
+		},
+	}
+
+	fieldMappings := map[string]string{
+		"Priority": "dest-field-id",
+	}
+
+	err = performDryRun(items, fieldMappings, sourceProject, destProject)
+	if err != nil {
+		t.Errorf("performDryRun with items failed: %v", err)
+	}
+}
+
+func TestFieldValueNodeConversion(t *testing.T) {
+	// Test different field value types
+	testCases := []struct {
+		name         string
+		node         fieldValueNode
+		expectedType string
+		expectedName string
+		expectedValue interface{}
+	}{
+		{
+			name: "Text field",
+			node: fieldValueNode{
+				TypeName: "ProjectV2ItemFieldTextValue",
+				ProjectV2ItemFieldTextValue: struct {
+					Text  string
+					Field struct {
+						Name string
+					}
+				}{
+					Text: "Sample text",
+					Field: struct {
+						Name string
+					}{
+						Name: "Description",
+					},
+				},
+			},
+			expectedType: "Text",
+			expectedName: "Description",
+			expectedValue: "Sample text",
+		},
+		{
+			name: "Number field",
+			node: fieldValueNode{
+				TypeName: "ProjectV2ItemFieldNumberValue",
+				ProjectV2ItemFieldNumberValue: struct {
+					Number float64
+					Field  struct {
+						Name string
+					}
+				}{
+					Number: 42.5,
+					Field: struct {
+						Name string
+					}{
+						Name: "Estimate",
+					},
+				},
+			},
+			expectedType: "Number",
+			expectedName: "Estimate",
+			expectedValue: 42.5,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Create a project item node with the test field value
+			itemNode := projectItemNode{
+				ID: "test-id",
+				FieldValues: struct {
+					Nodes []fieldValueNode
+				}{
+					Nodes: []fieldValueNode{tc.node},
+				},
+			}
+
+			// Convert and test
+			item := convertNodeToProjectItem(itemNode)
+			
+			if len(item.FieldValues) != 1 {
+				t.Fatalf("Expected 1 field value, got %d", len(item.FieldValues))
+			}
+
+			fv := item.FieldValues[0]
+			if fv.FieldType != tc.expectedType {
+				t.Errorf("FieldType = %v, want %v", fv.FieldType, tc.expectedType)
+			}
+			if fv.FieldName != tc.expectedName {
+				t.Errorf("FieldName = %v, want %v", fv.FieldName, tc.expectedName)
+			}
+			if fv.Value != tc.expectedValue {
+				t.Errorf("Value = %v, want %v", fv.Value, tc.expectedValue)
+			}
+		})
+	}
+}
