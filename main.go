@@ -22,6 +22,7 @@ type Config struct {
 	Dest    string
 	DryRun  bool
 	Verbose bool
+	Quiet   bool
 }
 
 // Project represents a GitHub Projects v2 project
@@ -85,6 +86,13 @@ func main() {
 		flag.Usage()
 		os.Exit(1)
 	}
+	
+	// Validate conflicting flags
+	if config.Quiet && config.Verbose {
+		fmt.Fprintf(os.Stderr, "Error: --quiet and --verbose flags cannot be used together\n")
+		flag.Usage()
+		os.Exit(1)
+	}
 
 	if config.Verbose {
 		log.Println("[INFO] Authenticating with GitHub API...")
@@ -137,6 +145,8 @@ func parseFlags() *Config {
 	flag.BoolVar(&config.DryRun, "dry-run", false, "Preview what would be copied without making changes")
 	flag.BoolVar(&config.Verbose, "verbose", false, "Enable verbose logging")
 	flag.BoolVar(&config.Verbose, "v", false, "Enable verbose logging (short form)")
+	flag.BoolVar(&config.Quiet, "quiet", false, "Suppress non-error output")
+	flag.BoolVar(&config.Quiet, "q", false, "Suppress non-error output (short form)")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
@@ -146,7 +156,8 @@ func parseFlags() *Config {
 		fmt.Fprintf(os.Stderr, "  --dest, -d      Destination project identifier (format: owner/repo/project-name)\n\n")
 		fmt.Fprintf(os.Stderr, "Optional flags:\n")
 		fmt.Fprintf(os.Stderr, "  --dry-run       Preview what would be copied without making changes\n")
-		fmt.Fprintf(os.Stderr, "  --verbose, -v   Enable verbose logging\n\n")
+		fmt.Fprintf(os.Stderr, "  --verbose, -v   Enable verbose logging\n")
+		fmt.Fprintf(os.Stderr, "  --quiet, -q     Suppress non-error output\n\n")
 		fmt.Fprintf(os.Stderr, "Examples:\n")
 		fmt.Fprintf(os.Stderr, "  %s --source 'owner/repo/project-name' --dest 'owner/repo/new-project'\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "  %s -s 'owner/repo/project-name' -d 'owner/repo/new-project' --dry-run -v\n", os.Args[0])
@@ -190,7 +201,9 @@ func executeCopyOperation(client *api.GraphQLClient, config *Config) error {
 	}
 
 	if len(items) == 0 {
-		fmt.Println("✓ No items found in source project")
+		if !config.Quiet {
+			fmt.Println("✓ No items found in source project")
+		}
 		return nil
 	}
 
@@ -217,11 +230,11 @@ func executeCopyOperation(client *api.GraphQLClient, config *Config) error {
 	fieldMappings := analyzeFieldCompatibility(sourceFields, destFields, config.Verbose)
 
 	if config.DryRun {
-		return performDryRun(items, fieldMappings, sourceProject, destProject)
+		return performDryRun(items, fieldMappings, sourceProject, destProject, config)
 	}
 
 	// Perform actual copying
-	return performActualCopy(client, items, fieldMappings, destProject, config.Verbose)
+	return performActualCopy(client, items, fieldMappings, destProject, config)
 }
 
 // resolveProject parses project identifier and resolves it to a Project struct
@@ -246,6 +259,19 @@ func resolveProject(client *api.GraphQLClient, projectIdentifier string, verbose
 	}
 
 	return nil, fmt.Errorf("unsupported project identifier format: %s", projectIdentifier)
+}
+
+// Output helper functions for quiet mode support
+func (c *Config) Printf(format string, args ...interface{}) {
+	if !c.Quiet {
+		fmt.Printf(format, args...)
+	}
+}
+
+func (c *Config) Println(message string) {
+	if !c.Quiet {
+		fmt.Println(message)
+	}
 }
 
 // parseProjectIdentifier parses various project identifier formats
@@ -744,43 +770,43 @@ func isCompatibleFieldType(sourceType, destType string) bool {
 }
 
 // performDryRun shows what would be copied without making changes
-func performDryRun(items []ProjectItem, fieldMappings map[string]string, sourceProject, destProject *Project) error {
-	fmt.Printf("🔍 Dry Run: Analyzing copy from '%s' to '%s'\n\n", sourceProject.Title, destProject.Title)
+func performDryRun(items []ProjectItem, fieldMappings map[string]string, sourceProject, destProject *Project, config *Config) error {
+	config.Printf("🔍 Dry Run: Analyzing copy from '%s' to '%s'\n\n", sourceProject.Title, destProject.Title)
 	
 	if len(items) == 0 {
-		fmt.Println("✓ No items to copy")
+		config.Println("✓ No items to copy")
 		return nil
 	}
 
-	fmt.Printf("📋 Found %d items to copy:\n\n", len(items))
+	config.Printf("📋 Found %d items to copy:\n\n", len(items))
 	
 	for i, item := range items {
-		fmt.Printf("%d. %s (%s #%d)\n", i+1, item.Title, item.Type, item.Content.Number)
+		config.Printf("%d. %s (%s #%d)\n", i+1, item.Title, item.Type, item.Content.Number)
 		
 		if len(item.Content.Assignees) > 0 {
-			fmt.Printf("   👤 Assignees: %s\n", strings.Join(item.Content.Assignees, ", "))
+			config.Printf("   👤 Assignees: %s\n", strings.Join(item.Content.Assignees, ", "))
 		}
 		
 		if len(item.FieldValues) > 0 {
-			fmt.Printf("   🏷️  Field values:\n")
+			config.Printf("   🏷️  Field values:\n")
 			for _, fv := range item.FieldValues {
 				if mappedField, exists := fieldMappings[fv.FieldName]; exists {
-					fmt.Printf("      ✓ %s: %v (will be copied)\n", fv.FieldName, fv.Value)
+					config.Printf("      ✓ %s: %v (will be copied)\n", fv.FieldName, fv.Value)
 					_ = mappedField // Avoid unused variable warning
 				} else {
-					fmt.Printf("      ⚠️  %s: %v (no compatible field in destination)\n", fv.FieldName, fv.Value)
+					config.Printf("      ⚠️  %s: %v (no compatible field in destination)\n", fv.FieldName, fv.Value)
 				}
 			}
 		}
 		
 		if i < len(items)-1 {
-			fmt.Println()
+			config.Println("")
 		}
 	}
 
-	fmt.Printf("\n📊 Summary:\n")
-	fmt.Printf("   • %d items ready to copy\n", len(items))
-	fmt.Printf("   • %d fields can be mapped\n", len(fieldMappings))
+	config.Printf("\n📊 Summary:\n")
+	config.Printf("   • %d items ready to copy\n", len(items))
+	config.Printf("   • %d fields can be mapped\n", len(fieldMappings))
 	
 	skippedFields := 0
 	for _, item := range items {
@@ -791,40 +817,40 @@ func performDryRun(items []ProjectItem, fieldMappings map[string]string, sourceP
 		}
 	}
 	if skippedFields > 0 {
-		fmt.Printf("   • %d field values will be skipped (no compatible destination field)\n", skippedFields)
+		config.Printf("   • %d field values will be skipped (no compatible destination field)\n", skippedFields)
 	}
 
-	fmt.Printf("\n✅ All validations passed - ready to execute with --dry-run flag removed\n")
+	config.Printf("\n✅ All validations passed - ready to execute with --dry-run flag removed\n")
 	return nil
 }
 
 // performActualCopy executes the actual copying of items
-func performActualCopy(client *api.GraphQLClient, items []ProjectItem, fieldMappings map[string]string, destProject *Project, verbose bool) error {
-	if verbose {
+func performActualCopy(client *api.GraphQLClient, items []ProjectItem, fieldMappings map[string]string, destProject *Project, config *Config) error {
+	if config.Verbose {
 		log.Printf("[INFO] Starting actual copy of %d items to project %s", len(items), destProject.Title)
 	}
 
-	fmt.Printf("🚀 Copying %d items to '%s'...\n\n", len(items), destProject.Title)
+	config.Printf("🚀 Copying %d items to '%s'...\n\n", len(items), destProject.Title)
 
 	successCount := 0
 	errorCount := 0
 
 	for i, item := range items {
-		if verbose {
+		if config.Verbose {
 			log.Printf("[INFO] Copying item %d/%d: %s", i+1, len(items), item.Title)
 		}
 
-		fmt.Printf("Copying: %s (%s #%d)... ", item.Title, item.Type, item.Content.Number)
+		config.Printf("Copying: %s (%s #%d)... ", item.Title, item.Type, item.Content.Number)
 
-		err := copyItem(client, item, fieldMappings, destProject.ID, verbose)
+		err := copyItem(client, item, fieldMappings, destProject.ID, config.Verbose)
 		if err != nil {
-			fmt.Printf("❌ Failed: %v\n", err)
+			config.Printf("❌ Failed: %v\n", err)
 			errorCount++
-			if verbose {
+			if config.Verbose {
 				log.Printf("[ERROR] Failed to copy item %s: %v", item.Title, err)
 			}
 		} else {
-			fmt.Printf("✅ Success\n")
+			config.Printf("✅ Success\n")
 			successCount++
 		}
 
@@ -832,15 +858,15 @@ func performActualCopy(client *api.GraphQLClient, items []ProjectItem, fieldMapp
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	fmt.Printf("\n📊 Copy Summary:\n")
-	fmt.Printf("   ✅ Successfully copied: %d items\n", successCount)
+	config.Printf("\n📊 Copy Summary:\n")
+	config.Printf("   ✅ Successfully copied: %d items\n", successCount)
 	if errorCount > 0 {
-		fmt.Printf("   ❌ Failed to copy: %d items\n", errorCount)
+		config.Printf("   ❌ Failed to copy: %d items\n", errorCount)
 	}
-	fmt.Printf("   📈 Success rate: %.1f%%\n", float64(successCount)/float64(len(items))*100)
+	config.Printf("   📈 Success rate: %.1f%%\n", float64(successCount)/float64(len(items))*100)
 
 	if successCount > 0 {
-		fmt.Printf("\n🎉 Copy operation completed!\n")
+		config.Printf("\n🎉 Copy operation completed!\n")
 	}
 
 	return nil

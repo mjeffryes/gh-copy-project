@@ -299,7 +299,8 @@ func TestPerformDryRunOutput(t *testing.T) {
 	sourceProject := &Project{Title: "Source", ID: "src-id"}
 	destProject := &Project{Title: "Dest", ID: "dest-id"}
 	
-	err := performDryRun([]ProjectItem{}, map[string]string{}, sourceProject, destProject)
+	config := &Config{Quiet: false}
+	err := performDryRun([]ProjectItem{}, map[string]string{}, sourceProject, destProject, config)
 	if err != nil {
 		t.Errorf("performDryRun with no items failed: %v", err)
 	}
@@ -330,7 +331,7 @@ func TestPerformDryRunOutput(t *testing.T) {
 		"Priority": "dest-field-id",
 	}
 
-	err = performDryRun(items, fieldMappings, sourceProject, destProject)
+	err = performDryRun(items, fieldMappings, sourceProject, destProject, config)
 	if err != nil {
 		t.Errorf("performDryRun with items failed: %v", err)
 	}

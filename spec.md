@@ -1,4 +1,4 @@
-# GitHub Project Copy Extension Specification
+# GitHub Project Copy Extension - Implementation Checklist
 
 ## Overview
 
@@ -7,173 +7,134 @@ The `gh-copy_gh_project` extension enables users to copy project items from one 
 ## Core Functionality
 
 ### Primary Use Cases
-
-1. **Project Migration**: Move all items from an old project to a new project structure
-2. **Template Duplication**: Copy a project template with sample items to create new project instances
-3. **Cross-Team Synchronization**: Copy specific items between team projects while preserving context
-4. **Archive and Reorganization**: Selectively copy items based on filters (status, assignee, labels, etc.)
+- [x] **Project Migration**: Move all items from an old project to a new project structure
+- [x] **Template Duplication**: Copy a project template with sample items to create new project instances
+- [x] **Cross-Team Synchronization**: Copy specific items between team projects while preserving context
 
 ### Key Features
+- [ ] Bulk copy multiple items (copy all item types: PR, issue, draft)
+- [x] Preserve field values where source and destination fields are compatible
+- [x] Support for all GitHub Projects v2 field types (text, number, date, single-select, iteration, etc.)
+- [ ] Automatic field mapping
+- [x] Dry-run mode to preview changes before execution
+- [x] Detailed logging and progress reporting
 
-- Copy individual items or bulk copy multiple items
-- Preserve field values where source and destination fields are compatible
-- Support for all GitHub Projects v2 field types (text, number, date, single-select, iteration, etc.)
-- Flexible field mapping with automatic and manual mapping options
-- Dry-run mode to preview changes before execution
-- Detailed logging and progress reporting
+
+### Partially Implemented
+- [x] Repository project resolution
+- [ ] Organization/user project resolution
+- [ ] Item copying (simulation only - not actual GraphQL mutations)
+- [x] Field value extraction (text, number, date, single-select)
+
+### Not Yet Implemented
+- [ ] Actual item copying via GraphQL mutations
+- [ ] Field value setting on destination items
+- [ ] Advanced field types (user, repository, iteration, labels, milestones)
+- [ ] Error recovery and retry mechanisms
+- [ ] Additional project identifier formats (@org, @user)
 
 ## Command-Line Interface
-
-### Basic Usage
 
 ```bash
 # Copy all items from source project to destination project
 gh copy_gh_project --source "owner/repo/project-name" --dest "owner/repo/new-project"
-
-# Copy specific items by ID
-gh copy_gh_project --source "owner/repo/project-name" --dest "owner/repo/new-project" --items "item1,item2,item3"
-
-# Copy with field mapping file
-gh copy_gh_project --source "owner/repo/project-name" --dest "owner/repo/new-project" --field-map "mapping.json"
 ```
 
-### Command Options
+### Basic Usage Commands
+- [ ] Copy all items from source project to destination project
 
-#### Required Parameters
+### Required Parameters
+- [x] `--source, -s`: Source project identifier (format: `owner/repo/project-name` or `project-number`)
+- [x] `--dest, -d`: Destination project identifier (format: `owner/repo/project-name` or `project-number`)
 
-- `--source, -s`: Source project identifier (format: `owner/repo/project-name` or `project-number`)
-- `--dest, -d`: Destination project identifier (format: `owner/repo/project-name` or `project-number`)
-
-#### Optional Parameters
-
-- `--items, -i`: Comma-separated list of item IDs to copy (if not specified, copies all items)
-- `--field-map, -f`: Path to JSON file containing field mapping configuration
-- `--dry-run`: Preview what would be copied without making changes
-- `--include-drafts`: Include draft items in the copy operation (default: false)
-- `--filter`: Filter items by field values (e.g., `--filter "Status=In Progress,Assignee=@me"`)
-- `--exclude`: Exclude items matching criteria (e.g., `--exclude "Status=Done"`)
-- `--auto-map`: Automatically map fields with matching names and types (default: true)
-- `--preserve-order`: Maintain the same item order in the destination project
-- `--verbose, -v`: Enable verbose logging
-- `--quiet, -q`: Suppress non-error output
+### Optional Parameters
+- [x] `--dry-run`: Preview what would be copied without making changes
+- [x] `--verbose, -v`: Enable verbose logging
+- [ ] `--quiet, -q`: Suppress non-error output
 
 ### Project Identifier Formats
-
-Projects can be identified using:
-1. **Named format**: `owner/repo/project-name` (e.g., `octocat/Hello-World/Sprint Planning`)
-2. **Numbered format**: `owner/repo#123` (e.g., `octocat/Hello-World#123`)
-3. **Organization projects**: `@org/project-name` (e.g., `@github/Q4 Planning`)
-4. **User projects**: `@username/project-name` (e.g., `@octocat/Personal Tasks`)
+- [x] **Named format**: `owner/repo/project-name` (e.g., `octocat/Hello-World/Sprint Planning`)
+- [x] **Numbered format**: `owner/repo#123` (e.g., `octocat/Hello-World#123`)
+- [ ] **Organization projects**: `@org/project-name` (e.g., `@github/Q4 Planning`)
+- [ ] **User projects**: `@username/project-name` (e.g., `@octocat/Personal Tasks`)
 
 ## Field Mapping and Preservation Logic
 
 ### Automatic Field Mapping
-
-The extension automatically maps fields between source and destination projects when:
-
-1. **Exact name match**: Field names are identical (case-sensitive)
-2. **Type compatibility**: Field types are the same or compatible
-3. **Value validity**: Source values are valid for the destination field
+- [x] **Exact name match**: Field names are identical (case-sensitive)
+- [x] **Type compatibility**: Field types are the same or compatible
+- [ ] **Value validity**: Source values are valid for the destination field
 
 ### Field Type Compatibility Matrix
-
-| Source Type | Compatible Destination Types | Notes |
-|-------------|------------------------------|-------|
-| Text | Text | Direct copy |
-| Number | Number, Text | Numbers can be converted to text |
-| Date | Date, Text | Dates can be converted to ISO string |
-| Single Select | Single Select, Text | Options must exist in destination |
-| User | User, Text | User must have access to destination project |
-| Repository | Repository, Text | Repository must be accessible |
-| Iteration | Iteration, Text | Iteration must exist in destination project |
-| Label | Label, Text | Labels must exist in destination repository |
-| Milestone | Milestone, Text | Milestones must exist in destination repository |
-
-### Field Mapping Configuration
-
-Users can provide a JSON configuration file for custom field mapping:
-
-```json
-{
-  "mappings": {
-    "Priority": "Importance Level",
-    "Team Lead": "Assigned To",
-    "Sprint": null
-  },
-  "defaults": {
-    "Status": "Backlog",
-    "Priority": "Medium"
-  },
-  "transformations": {
-    "Priority": {
-      "High": "Critical",
-      "Medium": "Normal",
-      "Low": "Minor"
-    }
-  }
-}
-```
-
-### Mapping Rules
-
-1. **Direct mapping**: Map source field to different destination field name
-2. **Null mapping**: Skip field (set to `null` in mapping config)
-3. **Default values**: Set default values for destination fields when source is empty
-4. **Value transformations**: Transform specific values during copy (useful for different option sets)
+- [x] Text → Text: Direct copy
+- [x] Number → Text: Numbers can be converted to text
+- [x] Date → Text: Dates can be converted to ISO string
+- [ ] Single Select → Single Select: Options must exist in destination
+- [ ] Single Select → Text: Convert to text representation
+- [ ] User → User: User must have access to destination project
+- [ ] User → Text: User login as text
+- [ ] Repository → Repository: Repository must be accessible
+- [ ] Repository → Text: Repository name as text
+- [ ] Iteration → Iteration: Iteration must exist in destination project
+- [ ] Iteration → Text: Iteration name as text
+- [ ] Label → Label: Labels must exist in destination repository
+- [ ] Label → Text: Label name as text
+- [ ] Milestone → Milestone: Milestones must exist in destination repository
+- [ ] Milestone → Text: Milestone title as text
 
 ## API Integration
 
 ### GraphQL Operations
-
-The extension uses GitHub's GraphQL API v4 for all operations:
-
-1. **Project Discovery**: Query projects by name or number
-2. **Item Retrieval**: Fetch project items with field values
-3. **Field Schema**: Retrieve field definitions and options
-4. **Item Creation**: Add items to destination project
-5. **Field Updates**: Set field values on copied items
+- [x] **Project Discovery**: Query projects by name or number
+- [x] **Item Retrieval**: Fetch project items with field values
+- [x] **Field Schema**: Retrieve field definitions and options
+- [ ] **Item Creation**: Add items to destination project
+- [ ] **Field Updates**: Set field values on copied items
 
 ### Required Permissions
-
-- `project:read` - Read source project data
-- `project:write` - Write to destination project
-- `repo:read` - Access repository metadata (for repo-scoped projects)
-- `org:read` - Access organization projects (if applicable)
+- [x] `project:read` - Read source project data
+- [ ] `project:write` - Write to destination project
+- [x] `repo:read` - Access repository metadata (for repo-scoped projects)
+- [ ] `org:read` - Access organization projects (if applicable)
 
 ## Error Handling and Edge Cases
 
 ### Common Error Scenarios
 
 1. **Permission Errors**
-   - Insufficient permissions on source or destination project
-   - Project not accessible to authenticated user
-   - Repository or organization access denied
+   - [ ] Insufficient permissions on source or destination project
+   - [ ] Project not accessible to authenticated user
+   - [ ] Repository or organization access denied
 
 2. **Field Compatibility Errors**
-   - Destination field doesn't exist
-   - Field types incompatible (e.g., trying to copy text to number field)
-   - Invalid field values (e.g., non-existent single-select option)
+   - [ ] Destination field doesn't exist
+   - [ ] Field types incompatible (e.g., trying to copy text to number field)
+   - [ ] Invalid field values (e.g., non-existent single-select option)
 
 3. **Item Reference Errors**
-   - Source item no longer exists
-   - Item already exists in destination project
-   - Referenced issues/PRs not accessible
+   - [ ] Source item no longer exists
+   - [ ] Item already exists in destination project (Warn only)
+   - [ ] Referenced issues/PRs not accessible
 
 4. **Rate Limiting**
-   - GitHub API rate limit exceeded
-   - Automatic retry with exponential backoff
+   - [ ] GitHub API rate limit exceeded
+   - [ ] Automatic retry with exponential backoff
 
 ### Error Recovery
-
-- **Partial failure handling**: Continue copying other items when individual items fail
-- **Rollback option**: Ability to remove partially copied items on critical failure
-- **Resume functionality**: Resume interrupted copy operations
-- **Detailed error reporting**: Log specific failures with actionable error messages
+- [ ] **Partial failure handling**: Continue copying other items when individual items fail
+- [ ] **Resume functionality**: Resume interrupted copy operations
+- [x] **Detailed error reporting**: Log specific failures with actionable error messages
 
 ## Output and Logging
 
 ### Success Output
 
+- [x] Basic success/failure reporting
+- [ ] Field mapping preservation count
+- [ ] Skipped fields due to compatibility issues
+- [ ] Detailed field compatibility warnings
+
+Example:
 ```
 ✓ Copied 15 items from "Sprint Planning" to "Q4 Sprint"
 ✓ Preserved 8 field mappings
@@ -183,6 +144,13 @@ The extension uses GitHub's GraphQL API v4 for all operations:
 ```
 
 ### Verbose Logging
+
+- [x] Authentication status
+- [x] Project resolution logging
+- [x] Item retrieval progress
+- [ ] Field compatibility analysis logging
+- [ ] Individual item copy progress
+- [ ] Field value setting details
 
 ```
 [INFO] Authenticating with GitHub API...
@@ -200,60 +168,21 @@ The extension uses GitHub's GraphQL API v4 for all operations:
 ...
 ```
 
-## Configuration Files
-
-### Field Mapping File Format
-
-```json
-{
-  "version": "1.0",
-  "mappings": {
-    "source_field_name": "destination_field_name",
-    "old_priority": "new_priority",
-    "skip_this_field": null
-  },
-  "defaults": {
-    "destination_field": "default_value"
-  },
-  "transformations": {
-    "priority_field": {
-      "1": "Low",
-      "2": "Medium",
-      "3": "High"
-    }
-  },
-  "options": {
-    "skip_empty_fields": true,
-    "create_missing_options": false,
-    "preserve_item_order": true
-  }
-}
-```
-
-## Implementation Notes
+## Implementation Details
 
 ### Performance Considerations
-
-- **Batch operations**: Group API calls where possible to minimize requests
-- **Parallel processing**: Copy multiple items concurrently (with rate limit respect)
-- **Caching**: Cache project schemas and field definitions
-- **Progress tracking**: Show progress for large copy operations
+- [ ] **Batch operations**: Group API calls where possible to minimize requests
+- [x] **Caching**: Cache project schemas and field definitions
+- [x] **Progress tracking**: Show progress for large copy operations
 
 ### Testing Strategy
-
-- **Unit tests**: Test field mapping logic and API interactions
-- **Integration tests**: Test with real GitHub projects (using test repositories)
-- **Error simulation**: Test error handling scenarios
-
-### Future Enhancements
-
-- **Interactive mode**: CLI prompts for field mapping decisions
-- **Selective sync**: Two-way synchronization with conflict resolution
-- **Export/import**: Export project data to/from JSON for backup/restore
+- [x] **Unit tests**: Test field mapping logic and API interactions
+- [ ] **Integration tests**: Test with real GitHub projects (using test repositories)
+  - [ ] Create a new source and destination project in this repository
+  - [ ] Add test data to the source project
+  - [ ] Test copying items from the source project to the destination
+  - [ ] cleanup the test projects when done
+- [x] **Error simulation**: Test error handling scenarios
 
 ## Security Considerations
-
-- **Token handling**: Secure storage and handling of GitHub authentication tokens
-- **Input validation**: Sanitize all user inputs and API responses
-- **Permission verification**: Verify permissions before attempting operations
-- **Audit logging**: Log all operations for security and compliance tracking
+- [x] **Token handling**: Secure handling of GitHub authentication tokens

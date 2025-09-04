@@ -17,6 +17,7 @@ func TestParseFlags(t *testing.T) {
 		expectedDest   string
 		expectedDryRun bool
 		expectedVerbose bool
+		expectedQuiet  bool
 	}{
 		{
 			name:           "Long form flags",
@@ -25,6 +26,7 @@ func TestParseFlags(t *testing.T) {
 			expectedDest:   "owner/repo/dest-project",
 			expectedDryRun: true,
 			expectedVerbose: true,
+			expectedQuiet:  false,
 		},
 		{
 			name:           "Short form flags",
@@ -33,6 +35,7 @@ func TestParseFlags(t *testing.T) {
 			expectedDest:   "owner/repo/dest-project",
 			expectedDryRun: false,
 			expectedVerbose: true,
+			expectedQuiet:  false,
 		},
 		{
 			name:           "Mixed form flags",
@@ -41,6 +44,7 @@ func TestParseFlags(t *testing.T) {
 			expectedDest:   "owner/repo/dest-project",
 			expectedDryRun: true,
 			expectedVerbose: false,
+			expectedQuiet:  false,
 		},
 		{
 			name:           "No optional flags",
@@ -49,6 +53,16 @@ func TestParseFlags(t *testing.T) {
 			expectedDest:   "owner/repo/dest-project",
 			expectedDryRun: false,
 			expectedVerbose: false,
+			expectedQuiet:  false,
+		},
+		{
+			name:           "Quiet flag",
+			args:           []string{"--source", "owner/repo/source-project", "--dest", "owner/repo/dest-project", "--quiet"},
+			expectedSource: "owner/repo/source-project",
+			expectedDest:   "owner/repo/dest-project",
+			expectedDryRun: false,
+			expectedVerbose: false,
+			expectedQuiet:  true,
 		},
 		{
 			name:           "Project with spaces in name",
@@ -57,6 +71,7 @@ func TestParseFlags(t *testing.T) {
 			expectedDest:   "owner/repo/New Project Board",
 			expectedDryRun: false,
 			expectedVerbose: false,
+			expectedQuiet:  false,
 		},
 	}
 
@@ -83,6 +98,9 @@ func TestParseFlags(t *testing.T) {
 			}
 			if config.Verbose != tt.expectedVerbose {
 				t.Errorf("Verbose = %v, want %v", config.Verbose, tt.expectedVerbose)
+			}
+			if config.Quiet != tt.expectedQuiet {
+				t.Errorf("Quiet = %v, want %v", config.Quiet, tt.expectedQuiet)
 			}
 		})
 	}
@@ -133,6 +151,9 @@ func TestFlagDefaults(t *testing.T) {
 	}
 	if config.Verbose {
 		t.Errorf("Verbose default = %v, want false", config.Verbose)
+	}
+	if config.Quiet {
+		t.Errorf("Quiet default = %v, want false", config.Quiet)
 	}
 }
 
